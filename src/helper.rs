@@ -150,6 +150,11 @@ pub fn set_browser(name: &str) {
     *BROWSER.lock().unwrap() = name.to_string();
 }
 
+/// The browser the sign-in is read from (empty when none was chosen).
+pub fn browser() -> String {
+    BROWSER.lock().unwrap().clone()
+}
+
 /// The browsers the sign-in can be read from, in the order they are offered (the names the helper uses).
 pub const KNOWN_BROWSERS: &[&str] = if cfg!(target_os = "macos") {
     &["safari", "chrome", "firefox", "edge", "brave", "vivaldi", "opera", "chromium"]

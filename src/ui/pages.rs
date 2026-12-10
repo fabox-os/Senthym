@@ -646,7 +646,10 @@ pub fn settings(ui: &mut Ui, app: &mut App) {
 
     section_title(ui, "Accounts");
     let g_connected = crate::providers::google_connected();
-    let g_sub = if g_connected {
+    let expired = g_connected && app.google_expired;
+    let g_sub = if expired {
+        "YouTube no longer accepts the saved sign-in. Open music.youtube.com in your browser, make sure you're signed in, then press Reconnect.".to_string()
+    } else if g_connected {
         format!("Connected: {} liked songs, {} playlists, {} albums and {} artists are saved in Senthym.", app.store.gl_liked.len(), app.store.gl_playlists.len(), app.store.gl_albums.len(), app.store.gl_artists.len())
     } else {
         "No API key and no Premium needed. Sign in to music.youtube.com in your browser, pick that browser, then connect.".to_string()
@@ -663,7 +666,13 @@ pub fn settings(ui: &mut Ui, app: &mut App) {
             if ui.button("Sign out").clicked() {
                 app.google_disconnect();
             }
-            if ui.button(if app.google_syncing { "Refreshing…" } else { "Refresh" }).clicked() {
+            if expired {
+                let label = if app.google_busy { "Connecting…" } else { "Reconnect" };
+                if ui.add_enabled(!pick.is_empty() && !app.google_busy, egui::Button::new(RichText::new(label).color(Color32::BLACK)).fill(ACCENT)).clicked() {
+                    app.use_browser(&pick);
+                    app.google_connect(&pick.clone());
+                }
+            } else if ui.button(if app.google_syncing { "Refreshing…" } else { "Refresh" }).clicked() {
                 app.google_sync();
             }
         } else {
@@ -674,12 +683,12 @@ pub fn settings(ui: &mut Ui, app: &mut App) {
             }
         }
         // The browser list is only for connecting; once signed in it would crowd the row.
-        if !g_connected {
+        if !g_connected || expired {
             picked = super::browser_picker(ui, "yt_browser", 190.0, &mut pick);
         }
     });
     // An old failed attempt is not shown once the account is connected.
-    if let Some(e) = app.google_error.clone().filter(|_| !g_connected) {
+    if let Some(e) = app.google_error.clone().filter(|_| !g_connected || expired) {
         ui.label(RichText::new(e).size(12.0).color(Color32::from_rgb(0xE5, 0x73, 0x73)));
     }
     if picked {

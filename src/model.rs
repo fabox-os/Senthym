@@ -185,6 +185,8 @@ pub struct PlaylistPage {
     pub tracks: Vec<Track>,
     /// More songs are still being fetched in the background.
     pub loading_more: bool,
+    /// Not every song is here (a very long list, or a part that didn't arrive).
+    pub cut_off: bool,
 }
 
 #[derive(Clone, Debug)]

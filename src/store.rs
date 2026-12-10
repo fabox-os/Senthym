@@ -177,6 +177,8 @@ pub struct Store {
     pub gl_liked: Vec<Track>,
     /// The songs liked on this computer have been sent to the YouTube Music account (done once per sign-in).
     pub likes_uploaded: bool,
+    /// Likes (video id, liked or not) the account has not received yet. Kept until it has them.
+    pub pending_likes: Vec<(String, bool)>,
     pub gl_playlists: Vec<Item>,
     pub gl_albums: Vec<Item>,
     pub gl_artists: Vec<Item>,
@@ -316,6 +318,17 @@ impl Store {
         }
     }
 
+    /// Remember a like or un-like to send to the account; the latest choice for a song wins.
+    pub fn queue_like(&mut self, video_id: &str, like: bool) {
+        self.pending_likes.retain(|(id, _)| id != video_id);
+        self.pending_likes.push((video_id.to_string(), like));
+    }
+
+    /// What is still waiting to be sent for this song, if anything.
+    pub fn pending_like(&self, video_id: &str) -> Option<bool> {
+        self.pending_likes.iter().find(|(id, _)| id == video_id).map(|(_, like)| *like)
+    }
+
     /// History: newest first, a repeat of the newest song isn't logged twice, 500 at most.
     pub fn add_history(&mut self, t: &Track) {
         if t.title.trim().is_empty() {
@@ -448,5 +461,23 @@ impl Store {
 impl Settings {
     pub fn crossfade_on(&self) -> bool {
         self.crossfade_ms > 0
+    }
+}
+
+#[cfg(test)]
+mod like_queue_tests {
+    use super::Store;
+
+    #[test]
+    fn latest_choice_wins_and_it_survives_a_save() {
+        let mut s = Store::default();
+        s.queue_like("a", true);
+        s.queue_like("b", true);
+        s.queue_like("a", false);
+        assert_eq!(s.pending_likes.len(), 2);
+        let back: Store = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.pending_like("a"), Some(false));
+        assert_eq!(back.pending_like("b"), Some(true));
+        assert_eq!(back.pending_like("c"), None);
     }
 }

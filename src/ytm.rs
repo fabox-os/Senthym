@@ -31,7 +31,36 @@ fn agent() -> ureq::Agent {
         .clone()
 }
 
-fn post(endpoint: &str, mut body: Value) -> Result<Value, String> {
+pub const SIGN_IN_REFUSED: &str = "YouTube Music didn't accept the sign-in";
+
+/// Why a request failed.
+#[derive(Debug, PartialEq)]
+enum Failure {
+    /// YouTube Music answered with this HTTP status.
+    Status(u16),
+    /// No usable answer (no connection, a timeout, a garbled reply).
+    Other(String),
+}
+
+impl Failure {
+    /// The sign-in sent with the request was not accepted.
+    fn is_sign_in(&self) -> bool {
+        matches!(self, Failure::Status(401 | 403))
+    }
+
+    /// Text fit to show a person (no web addresses).
+    fn message(&self) -> String {
+        match self {
+            f if f.is_sign_in() => SIGN_IN_REFUSED.to_string(),
+            Failure::Status(code) => format!("YouTube Music answered with error {code}"),
+            Failure::Other(e) => format!("Couldn't reach YouTube Music ({e})"),
+        }
+    }
+}
+
+/// One request, as the account in `auth` (cookies, authorization) or signed out.
+fn send(endpoint: &str, body: &Value, auth: Option<&(String, String)>) -> Result<Value, Failure> {
+    let mut body = body.clone();
     body["context"] = json!({
         "client": {"clientName": CLIENT_NAME, "clientVersion": CLIENT_VERSION, "hl": "en", "gl": "US"}
     });
@@ -43,21 +72,62 @@ fn post(endpoint: &str, mut body: Value) -> Result<Value, String> {
         .set("Referer", "https://music.youtube.com/")
         .set("X-Origin", "https://music.youtube.com");
     // Signed in with a Google account: make the request as that account (no API key needed).
-    if let Some((cookies, auth)) = crate::providers::google_headers() {
-        req = req.set("Cookie", &cookies).set("Authorization", &auth).set("X-Goog-AuthUser", "0");
+    if let Some((cookies, authorization)) = auth {
+        req = req.set("Cookie", cookies).set("Authorization", authorization).set("X-Goog-AuthUser", "0");
     }
-    let resp = req
-        .send_string(&body.to_string())
-        .map_err(|e| format!("Couldn't reach YouTube Music ({e})"))?;
-    let text = resp.into_string().map_err(|e| e.to_string())?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+    let resp = req.send_string(&body.to_string()).map_err(|e| match e {
+        ureq::Error::Status(code, _) => Failure::Status(code),
+        ureq::Error::Transport(t) => Failure::Other(t.kind().to_string()),
+    })?;
+    let text = resp.into_string().map_err(|e| Failure::Other(e.to_string()))?;
+    serde_json::from_str(&text).map_err(|e| Failure::Other(e.to_string()))
+}
+
+/// Run a request; if the sign-in is refused and can be renewed, run it once more.
+fn with_renewal<T>(signed_in: bool, mut run: impl FnMut() -> Result<T, Failure>, renew: impl FnOnce() -> bool) -> Result<T, Failure> {
+    match run() {
+        Err(f) if signed_in && f.is_sign_in() && renew() => run(),
+        other => other,
+    }
+}
+
+fn request(endpoint: &str, body: &Value) -> Result<Value, Failure> {
+    let signed_in = crate::providers::google_connected();
+    with_renewal(signed_in, || send(endpoint, body, crate::providers::google_headers().as_ref()), crate::providers::refresh_google)
+}
+
+fn post(endpoint: &str, body: Value) -> Result<Value, String> {
+    match request(endpoint, &body) {
+        // A dead sign-in must not take search and browsing down with it: those work signed out too.
+        Err(f) if f.is_sign_in() => send(endpoint, &body, None).map_err(|f| f.message()),
+        other => other.map_err(|f| f.message()),
+    }
+}
+
+/// Why a like could not be put on the account.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RateError {
+    /// The person has to sign in again.
+    SignIn,
+    /// YouTube Music refuses this song (removed, not likeable): trying again won't help.
+    Refused,
+    /// Could not get through; worth trying later.
+    Unreachable,
+}
+
+fn rate_error(f: &Failure) -> RateError {
+    match f {
+        f if f.is_sign_in() => RateError::SignIn,
+        Failure::Status(400 | 404) => RateError::Refused,
+        _ => RateError::Unreachable,
+    }
 }
 
 /// Like (or remove the like of) a song on the signed-in YouTube Music account, so likes follow the
 /// account to every computer.
-pub fn rate(video_id: &str, like: bool) -> Result<(), String> {
+pub fn rate(video_id: &str, like: bool) -> Result<(), RateError> {
     let endpoint = if like { "like/like" } else { "like/removelike" };
-    post(endpoint, json!({"target": {"videoId": video_id}})).map(|_| ())
+    request(endpoint, &json!({"target": {"videoId": video_id}})).map(|_| ()).map_err(|f| rate_error(&f))
 }
 
 // ---------------------------------------------------------------- audio versions
@@ -755,9 +825,8 @@ pub fn suggestions(query: &str) -> Result<Vec<String>, String> {
 
 /// Search one category (a filter) or everything (no filter).
 /// Raw text of the account menu reply (used to check a sign-in, like the original's validateLogin).
-pub fn account_menu_text() -> Result<String, String> {
-    let v = post("account/account_menu", json!({}))?;
-    Ok(v.to_string())
+pub fn account_menu_text(auth: &(String, String)) -> Result<String, String> {
+    send("account/account_menu", &json!({}), Some(auth)).map(|v| v.to_string()).map_err(|f| f.message())
 }
 
 pub fn search(query: &str, filter: Option<&str>) -> Result<Vec<Item>, String> {
@@ -934,7 +1003,10 @@ pub fn playlist_progressive(browse_id: &str, emit: &mut dyn FnMut(&PlaylistPage)
     // Load up to 4 more pages of a long playlist.
     for n in 0..4 {
         let Some(token) = cont.take() else { break };
-        let Ok(more) = post("browse", json!({"continuation": token})) else { break };
+        let Ok(more) = post("browse", json!({"continuation": token})) else {
+            page.cut_off = true;
+            break;
+        };
         let mut rows = Vec::new();
         collect(&more, "musicResponsiveListItemRenderer", &mut rows);
         if rows.is_empty() {
@@ -948,6 +1020,7 @@ pub fn playlist_progressive(browse_id: &str, emit: &mut dyn FnMut(&PlaylistPage)
         }
     }
     page.loading_more = false;
+    page.cut_off |= cont.is_some();
     Ok(page)
 }
 
@@ -1035,6 +1108,36 @@ pub fn video_id_from_link(text: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod sign_in_tests {
+    use super::{rate_error, with_renewal, Failure, RateError};
+
+    #[test]
+    fn refused_sign_in_is_renewed_and_tried_once_more() {
+        let mut calls = 0;
+        let r = with_renewal(true, || { calls += 1; if calls == 1 { Err(Failure::Status(401)) } else { Ok(()) } }, || true);
+        assert_eq!((r, calls), (Ok(()), 2));
+    }
+
+    #[test]
+    fn no_second_try_when_renewal_fails_or_it_is_another_error() {
+        let mut calls = 0;
+        let r: Result<(), _> = with_renewal(true, || { calls += 1; Err(Failure::Status(401)) }, || false);
+        assert_eq!((r, calls), (Err(Failure::Status(401)), 1));
+        let mut calls = 0;
+        let r: Result<(), _> = with_renewal(true, || { calls += 1; Err(Failure::Status(500)) }, || panic!("no renewal"));
+        assert_eq!((r, calls), (Err(Failure::Status(500)), 1));
+    }
+
+    #[test]
+    fn errors_are_sorted_and_never_show_an_address() {
+        assert_eq!(rate_error(&Failure::Status(401)), RateError::SignIn);
+        assert_eq!(rate_error(&Failure::Status(404)), RateError::Refused);
+        assert_eq!(rate_error(&Failure::Status(503)), RateError::Unreachable);
+        assert!(!Failure::Status(401).message().contains("http"));
+    }
 }
 
 #[cfg(test)]

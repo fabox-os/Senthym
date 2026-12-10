@@ -2,6 +2,16 @@
 
 All notable changes to Senthym. Newest first within each group.
 
+## 1.1.7 — 2026-12-10
+
+### Fixed
+- Full screen showed a black screen instead of the music video (since 1.1.5). A black backdrop was drawn over the picture; it is now behind it.
+- Liking a song could fail with "error 401": the YouTube sign-in saved from your browser goes stale and was never renewed. Senthym now renews it from the browser and tries again. If it can't, Settings → Accounts shows a Reconnect button, and a failed attempt keeps the sign-in you had.
+- A like that could not be sent was lost at the next sync. It is now kept and sent later.
+- With a very long Liked Songs list (only the first 500 are loaded), a sync could remove older likes from this computer. Nothing is removed unless the whole list arrived.
+- On the first sync only 200 of the songs liked on this computer were sent to the account; now all of them are.
+- Long messages at the bottom of the window could appear as a tall column one word wide.
+
 ## 1.1.6 — 2026-11-24
 
 ### Fixed

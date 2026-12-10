@@ -1387,7 +1387,12 @@ fn toasts(ctx: &egui::Context, app: &mut App) {
                 .inner_margin(egui::Margin::symmetric(16.0, 10.0))
                 .stroke(Stroke::NONE)
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new(text).color(TEXT).size(14.0));
+                    // Laid out at its own width: a label would wrap to the width of the toast before it,
+                    // which turned a long message into a tall, one-word-wide column.
+                    let width = (ui.ctx().screen_rect().width() - 80.0).min(520.0);
+                    let galley = ui.fonts(|f| f.layout(text, egui::FontId::proportional(14.0), TEXT, width));
+                    let (r, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+                    ui.painter().galley(r.min, galley, TEXT);
                 });
         });
     ctx.request_repaint_after(std::time::Duration::from_millis(250));

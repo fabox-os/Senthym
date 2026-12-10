@@ -141,6 +141,8 @@ enum Msg {
     SpotifyMatch(String, String),
     GoogleConnect(Result<(), String>),
     GoogleSync(Result<crate::providers::GoogleLibrary, String>),
+    /// Likes the account has now taken, and why sending stopped, if it did.
+    LikesSent(Vec<(String, bool)>, Option<crate::ytm::RateError>),
     /// Missing details (artist, album) of a song, looked up on YouTube Music.
     TrackInfo(String, Track),
     Nothing,
@@ -416,6 +418,9 @@ pub struct App {
     pub show_welcome: bool,
     pub google_busy: bool,
     pub google_syncing: bool,
+    /// YouTube no longer accepts the saved sign-in and it couldn't be renewed: offer to reconnect.
+    pub google_expired: bool,
+    likes_sending: bool,
     pub google_error: Option<String>,
     /// `--test-crossfade`: jump near the end of the first song to try the crossfade.
     pub test_seek_end: bool,
@@ -527,6 +532,8 @@ impl App {
             show_welcome: false,
             google_busy: false,
             google_syncing: false,
+            google_expired: false,
+            likes_sending: false,
             google_error: None,
             test_seek_end: false,
             test_wait_fade: false,
@@ -832,10 +839,31 @@ impl App {
         self.spawn(|| Msg::GoogleSync(crate::providers::google_library()));
     }
 
+    /// Send the likes that are waiting to the account, one at a time, in the background.
+    fn send_likes(&mut self) {
+        if self.likes_sending || self.store.pending_likes.is_empty() || !crate::providers::google_connected() {
+            return;
+        }
+        self.likes_sending = true;
+        let waiting = self.store.pending_likes.clone();
+        self.spawn(move || {
+            let mut done = vec![];
+            for (id, like) in waiting {
+                match crate::ytm::rate(&id, like) {
+                    Ok(()) | Err(crate::ytm::RateError::Refused) => done.push((id, like)),
+                    Err(e) => return Msg::LikesSent(done, Some(e)),
+                }
+            }
+            Msg::LikesSent(done, None)
+        });
+    }
+
     pub fn google_disconnect(&mut self) {
         crate::providers::disconnect_google();
         self.google_error = None;
+        self.google_expired = false;
         self.store.likes_uploaded = false;
+        self.store.pending_likes.clear();
         self.store.gl_liked.clear();
         self.store.gl_playlists.clear();
         self.store.gl_albums.clear();
@@ -1261,6 +1289,7 @@ impl App {
                 match r {
                     Ok(()) => {
                         self.google_error = None;
+                        self.google_expired = false;
                         self.show_welcome = false;
                         self.toast("Google account connected");
                         self.google_sync();
@@ -1274,22 +1303,28 @@ impl App {
             Msg::GoogleSync(r) => {
                 self.google_syncing = false;
                 match r {
-                    Ok(lib) => {
+                    Ok(mut lib) => {
+                        self.google_expired = false;
+                        // A song un-liked here that the account hasn't heard about yet stays un-liked.
+                        lib.liked.retain(|t| t.video_id().and_then(|id| self.store.pending_like(id)) != Some(false));
                         if crate::providers::google_connected() && !lib.liked.is_empty() {
                             let account: std::collections::HashSet<String> = lib.liked.iter().map(|t| t.key()).collect();
                             if !self.store.likes_uploaded {
                                 // First sync after signing in: songs liked on this computer go to the account.
-                                let ids: Vec<String> = self.store.liked.iter().filter(|t| !account.contains(&t.key())).filter_map(|t| t.video_id().map(String::from)).take(200).collect();
+                                let ids: Vec<String> = self.store.liked.iter().rev().filter(|t| !account.contains(&t.key())).filter_map(|t| t.video_id().map(String::from)).collect();
                                 self.store.likes_uploaded = true;
                                 if !ids.is_empty() {
-                                    self.spawn(move || {
-                                        let n = ids.iter().filter(|id| crate::ytm::rate(id, true).is_ok()).count();
-                                        Msg::Note(format!("{n} liked songs from this computer were added to your YouTube Music account"))
-                                    });
+                                    ids.iter().for_each(|id| self.store.queue_like(id, true));
+                                    self.toast(format!("Adding {} liked songs from this computer to your YouTube Music account", ids.len()));
                                 }
-                            } else {
-                                // The account is the truth: a song un-liked on another computer goes away here too.
-                                self.store.liked.retain(|t| t.video_id().is_none() || account.contains(&t.key()));
+                            } else if lib.liked_complete {
+                                // (Only when the whole list came: a longer one is cut off, and a song past the
+                                // cut is not an un-liked song.)
+                                // The account is the truth: a song un-liked on another computer goes away here
+                                // too. One still waiting to be sent is not the account's to remove.
+                                let store = &self.store;
+                                let keep: std::collections::HashSet<String> = store.liked.iter().filter(|t| t.video_id().map(|id| account.contains(&t.key()) || store.pending_like(id) == Some(true)).unwrap_or(true)).map(|t| t.key()).collect();
+                                self.store.liked.retain(|t| keep.contains(&t.key()));
                             }
                         }
                         self.store.gl_liked = lib.liked;
@@ -1298,7 +1333,34 @@ impl App {
                         self.store.gl_artists = lib.artists;
                         self.store.save();
                     }
-                    Err(e) => self.toast(format!("Couldn't load your YouTube Music library: {e}")),
+                    Err(e) => {
+                        self.google_expired = crate::providers::sign_in_rejected();
+                        if self.google_expired {
+                            let name = crate::helper::browser_label(&self.store.settings.youtube_browser);
+                            let from = if self.store.settings.youtube_browser.is_empty() { "your browser" } else { name };
+                            self.toast(format!("Your YouTube sign-in expired and {from} couldn't renew it. In Settings → Accounts, pick the browser where you use YouTube Music and press Reconnect."));
+                        } else {
+                            self.toast(format!("Couldn't load your YouTube Music library: {e}"));
+                        }
+                    }
+                }
+                self.send_likes();
+            }
+            Msg::LikesSent(done, failed) => {
+                self.likes_sending = false;
+                self.store.pending_likes.retain(|p| !done.contains(p));
+                self.store.save();
+                match failed {
+                    None => {
+                        self.google_expired = false;
+                        // Anything liked while that batch was going out.
+                        self.send_likes();
+                    }
+                    Some(crate::ytm::RateError::SignIn) => {
+                        self.google_expired = true;
+                        self.toast("Saved here. Sign in to YouTube Music again in Settings to sync it.");
+                    }
+                    Some(_) => self.toast("Saved here. It will be sent to YouTube Music later."),
                 }
             }
             Msg::TrackInfo(key, info) => {
@@ -2680,16 +2742,14 @@ impl App {
             }
             Action::ToggleLike(t) => {
                 let liked = self.store.toggle_like(&t);
-                self.store.save();
                 if crate::providers::google_connected() {
-                    if let Some(id) = t.video_id().map(String::from) {
-                        self.spawn(move || match crate::ytm::rate(&id, liked) {
-                            Ok(()) => Msg::Nothing,
-                            Err(e) => Msg::Note(format!("Couldn't update your YouTube Music likes: {e}")),
-                        });
+                    if let Some(id) = t.video_id() {
+                        self.store.queue_like(id, liked);
                     }
                 }
+                self.store.save();
                 self.toast(if liked { "Added to Liked Songs" } else { "Removed from Liked Songs" });
+                self.send_likes();
             }
             Action::HideInPlaylist(pid, name, t, hide) => {
                 self.store.set_hidden(&pid, &t.key(), hide);

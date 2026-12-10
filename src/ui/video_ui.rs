@@ -342,12 +342,6 @@ fn fullscreen(ctx: &egui::Context, app: &mut App) {
         exit(ctx);
         return;
     }
-    // Black behind everything, well past the window's edges: while Windows changes the window to full
-    // screen its size is reported a moment late, and the page underneath (the player bar's round
-    // button, the window's coloured edge) showed around the picture.
-    ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("video_full_backdrop")))
-        .with_clip_rect(Rect::EVERYTHING)
-        .rect_filled(screen.expand(4000.0), 0.0, Color32::BLACK);
     // Keep redrawing for a moment so the picture follows the window to its final size.
     // (The time is read first: asking the context for input from inside its data lock would wait on itself forever.)
     let now_t: f64 = ctx.input(|i| i.time);
@@ -357,7 +351,13 @@ fn fullscreen(ctx: &egui::Context, app: &mut App) {
     }
     egui::Area::new(egui::Id::new("video_full")).order(egui::Order::Tooltip).fixed_pos(screen.min).show(ctx, |ui| {
         let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-        ui.painter().rect_filled(r, 0.0, Color32::BLACK);
+        // Black well past the window's edges: while Windows changes the window to full screen its size is
+        // reported a moment late, and the page underneath (the player bar's round button, the window's
+        // coloured edge) showed around the picture. It is painted here, in the same layer and before the
+        // picture: on a layer of its own egui draws it over the picture, and the screen stays black.
+        let mut backdrop = ui.painter().clone();
+        backdrop.set_clip_rect(Rect::EVERYTHING);
+        backdrop.rect_filled(screen.expand(4000.0), 0.0, Color32::BLACK);
         // Fit 16:9 inside the screen.
         let (mut w, mut h) = (r.width(), r.width() * 9.0 / 16.0);
         if h > r.height() {
