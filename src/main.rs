@@ -13,9 +13,13 @@ mod images;
 mod local;
 mod lyrics;
 mod model;
+mod mpris;
 mod providers;
 mod spotify;
 mod store;
+mod shaping;
+mod subsonic;
+mod smtc;
 mod sys;
 mod taste;
 mod ui;
@@ -280,6 +284,24 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    if let Some(spec) = arg_value(&args, "--debug-subsonic") {
+        // Developer check: "server|user|pass|query" -> connect, search, then fetch the first match.
+        let p: Vec<&str> = spec.split('|').collect();
+        let (server, user, pass, query) = (p.first().copied().unwrap_or(""), p.get(1).copied().unwrap_or(""), p.get(2).copied().unwrap_or(""), p.get(3).copied().unwrap_or(""));
+        println!("connect: {:?}", subsonic::connect(server, user, pass));
+        let found = subsonic::search(query);
+        println!("search: {found:?}");
+        if let Ok(items) = found {
+            if let Some(t) = items.first().and_then(|i| i.track.as_ref()) {
+                if let model::Source::Subsonic(id) = &t.source {
+                    let at = std::time::Instant::now();
+                    println!("fetch: {:?} in {} ms", subsonic::fetch(id), at.elapsed().as_millis());
+                }
+            }
+        }
+        println!("artists: {:?}", subsonic::artists());
+        return Ok(());
+    }
     if let Some(spec) = arg_value(&args, "--debug-fallback") {
         // Developer check: "video id|title|artist|duration_ms" -> where the sound comes from when the id fails.
         let p: Vec<&str> = spec.split('|').collect();
@@ -438,10 +460,27 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             ui::widgets::setup_style(&cc.egui_ctx);
             let shot_mode = screenshot.is_some();
-            let mut app = app::App::new(cc.egui_ctx.clone(), shot_mode);
-            let wait_for_play = arg_value(&args, "--play").is_some();
+            // The window's native handle, for Windows SMTC (src/smtc.rs); meaningless elsewhere.
+            #[cfg(target_os = "windows")]
+            let window_handle = {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                match cc.window_handle().ok().map(|h| h.as_raw()) {
+                    Some(RawWindowHandle::Win32(h)) => Some(h.hwnd.get()),
+                    _ => None,
+                }
+            };
+            #[cfg(not(target_os = "windows"))]
+            let window_handle: Option<isize> = None;
+            let mut app = app::App::new(cc.egui_ctx.clone(), shot_mode, window_handle);
+            let wait_for_play = arg_value(&args, "--play").is_some() || args.iter().any(|a| a == "--resume");
             if let Some(q) = arg_value(&args, "--play") {
                 app.autoplay_query = Some(q);
+            }
+            if args.iter().any(|a| a == "--resume") {
+                // Developer check: resume the queue restored from the last run, instead of
+                // waiting paused, so a song set there (--debug-subsonic, a local file...) actually
+                // plays through the real resolve path.
+                app.actions.push(app::Action::TogglePlay);
             }
             if let Some(v) = arg_value(&args, "--volume").and_then(|v| v.parse::<f32>().ok()) {
                 app.engine.set_volume(v);

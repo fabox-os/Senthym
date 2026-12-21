@@ -98,7 +98,11 @@ pub fn setup_style(ctx: &egui::Context) {
 
 /// Text on one line, cut with "…" when too wide.
 pub fn text_trunc(ui: &Ui, pos: egui::Pos2, text: &str, font: FontId, color: Color32, max_w: f32, align: Align2) -> Rect {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    // Arabic (and other right-to-left) text: shaped and put in visual order before egui lays it
+    // out and truncates it, since egui 0.28 does neither on its own (see src/shaping.rs). A no-op
+    // for the plain-Latin case, which is most calls.
+    let text = crate::shaping::for_display(text);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into_owned(), font, color);
     job.wrap = egui::text::TextWrapping { max_width: max_w.max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let galley = ui.fonts(|f| f.layout_job(job));
     let rect = align.anchor_size(pos, galley.size());
@@ -1033,13 +1037,13 @@ pub fn spinner_text(ui: &mut Ui, text: &str) {
     ui.add_space(30.0);
     ui.horizontal(|ui| {
         ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
-        ui.label(egui::RichText::new(text).color(SUB));
+        ui.label(egui::RichText::new(crate::shaping::for_display(text).into_owned()).color(SUB));
     });
 }
 
 pub fn error_box(ui: &mut Ui, text: &str) -> bool {
     ui.add_space(30.0);
-    ui.label(egui::RichText::new(text).color(SUB));
+    ui.label(egui::RichText::new(crate::shaping::for_display(text).into_owned()).color(SUB));
     ui.add_space(6.0);
     outline_button(ui, "Try again").clicked()
 }

@@ -964,8 +964,8 @@ pub fn header(ui: &mut Ui, app: &mut App, h: Header) -> Rect {
             ui.add_space(70.0);
             ui.label(RichText::new(h.kind).size(14.0).color(TEXT));
             let size = if h.title.chars().count() > 30 { 34.0 } else { 56.0 };
-            ui.add(egui::Label::new(RichText::new(h.title).font(bold(size)).color(TEXT)).truncate());
-            ui.label(RichText::new(h.line).size(14.0).color(TEXT));
+            ui.add(egui::Label::new(RichText::new(crate::shaping::for_display(h.title).into_owned()).font(bold(size)).color(TEXT)).truncate());
+            ui.label(RichText::new(crate::shaping::for_display(&h.line).into_owned()).size(14.0).color(TEXT));
         });
     });
     ui.add_space(18.0);
@@ -1394,7 +1394,7 @@ fn artist(ui: &mut Ui, app: &mut App, id: &str) {
         section_title(ui, "About");
         egui::Frame::none().fill(CARD).rounding(8.0).inner_margin(egui::Margin::same(16.0)).show(ui, |ui| {
             ui.set_max_width(760.0);
-            ui.label(RichText::new(&page.description).color(SUB).size(14.0));
+            ui.label(RichText::new(crate::shaping::for_display(&page.description).into_owned()).color(SUB).size(14.0));
         });
     }
 }

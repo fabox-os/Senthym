@@ -9,7 +9,7 @@ Spotify desktop app.
 > Naming: the product, crate, binary (`senthym`), window title, app id and data folder
 > (`~/.local/share/senthym`) are all **Senthym**. The folders of the earlier name are moved over on the first start.
 
-**Version 1.1.7** (2026-12-10). 1.1.5 and 1.1.6 came out on 2026-11-24, 1.1.1 to 1.1.4 on 2026-11-11, 1.1 on 2026-11-10 and 1.0 was the first release (2026-11-08). Everything is listed in the changelog.
+**Version 1.1.8** (2026-12-21). 1.1.7 came out on 2026-12-10, 1.1.5 and 1.1.6 on 2026-11-24, 1.1.1 to 1.1.4 on 2026-11-11, 1.1 on 2026-11-10 and 1.0 was the first release (2026-11-08). Everything is listed in the changelog.
 
 Legend: ✅ done · 🔧 in progress · ⬜ planned
 
@@ -36,6 +36,8 @@ Legend: ✅ done · 🔧 in progress · ⬜ planned
 - ✅ Artist page: face-cropped banner, "⋯" menu (Unfollow, Don't play this artist, Go to artist radio, Report, Share → Copy link / Embed)
 - ✅ Lyrics button toggles back to the previous page
 - ✅ Removed: sleep timer, arrow next to volume, library icon in the top right, "Ctrl L" hint in the search box
+- ✅ Right-to-left scripts (Arabic) reshaped into their joined letterforms and put in correct reading order before drawing — egui 0.28 does neither on its own; titles, names, descriptions and lyrics all go through it (`src/shaping.rs`, issue [#8](https://github.com/fabox-os/Senthym/issues/8))
+- ⬜ Revisit once egui's own bidi support lands (upstream tracking: emilk/egui#2517) — may let the interim reshaping/reordering step be simplified or dropped
 
 ## 2. Playback speed
 
@@ -97,6 +99,15 @@ Legend: ✅ done · 🔧 in progress · ⬜ planned
 - ⬜ Optional: push follows to the YouTube account (needs Google account permissions)
 - ⬜ Spotify library: keep as optional
 
+## 4b. Your own server (Subsonic / Ampache)
+
+- ✅ Connect a Subsonic or Ampache-compatible server (Navidrome, Airsonic, Nextcloud Music...) in Settings → Accounts, token-authenticated (the password is never sent again once saved) — issue [#6](https://github.com/fabox-os/Senthym/issues/6), `src/subsonic.rs`
+- ✅ Its songs are found in search, merged with the same song found on YouTube Music or SoundCloud (no duplicate rows), and play straight from the server
+- ✅ Artist and album browsing (`getArtists`, `getArtist`, `getAlbum`) — implemented and checked against a real server, but has no page of its own in the app yet
+- ✅ Verified against a real local server (Navidrome) while this was built: connecting, searching, streaming and browsing were all called for real and checked against what the server actually returned, not only read from the API spec
+- ⬜ A dedicated "Your server" library page (artists → albums → songs), using the already-working browse functions, alongside Local files and Downloads in the sidebar
+- ⬜ Playlists stored on the server
+
 ## 5. Security and stability
 
 - ✅ Rename to Senthym with automatic move of the saved library, cookies, covers and cache
@@ -109,6 +120,18 @@ Legend: ✅ done · 🔧 in progress · ⬜ planned
 - ⬜ Find and fix the silent crash reported on 2026-11-07 (no trace yet; crash log will show panics)
 - ⬜ Reduce per-frame video texture cost at 1080p
 
+## 5b. Desktop integration
+
+**Linux**
+- ✅ MPRIS2 (`org.mpris.MediaPlayer2`): media keys, KDE's PlasMusic Toolbar, `playerctl` and any other D-Bus client can see what's playing and control it (play/pause, next/previous, seek, volume, shuffle, repeat-one, raise) — issue [#10](https://github.com/fabox-os/Senthym/issues/10), `src/mpris.rs`; verified live over a real D-Bus session, not only by its unit-level logic
+- ⬜ A `Seeked` D-Bus signal on an explicit jump, so clients that show a live position resync immediately instead of waiting for their own next poll (position itself is already correct either way — MPRIS clients poll `Position`, which is always fresh)
+- ⬜ A `TrackList` interface, if a client ever wants to show the queue rather than only the current song
+
+**Windows**
+- ✅ SMTC (`SystemMediaTransportControls`): the media flyout, hardware media keys and third-party "notch" widgets (Nock) can see what's playing and control it (play/pause, next/previous, seek, the flyout's own seek bar) — issue [#9](https://github.com/fabox-os/Senthym/issues/9), `src/smtc.rs`
+- ⬜ Confirmed on a real Windows machine: this project's build and test environment is Linux-only, so this was checked by a full cross-compile and link for a Windows target (`x86_64-pc-windows-gnu`) against the real `souvlaki`/`windows-rs` bindings, never by watching the actual flyout or a widget like Nock pick it up — that check is still owed
+- ⬜ macOS: `MPNowPlayingInfoCenter` (also via `souvlaki`), the same idea once there's a way to check it
+
 ## 6. Packaging
 
 - ✅ Linux: .deb, .rpm, AppImage, Flatpak
@@ -117,9 +140,10 @@ Legend: ✅ done · 🔧 in progress · ⬜ planned
 - ⬜ Apple notarization, Windows code signing
 - ✅ Linux ARM64 packages (.deb, .rpm, AppImage, Flatpak) next to x86_64
 - ✅ Update check and one-click update from GitHub releases (Settings and a notice card), keeping the library and sign-in
-- ⬜ Update from inside a Flatpak without the host-access permission (today: through `flatpak-spawn`, else the system installer)
+- ✅ How a copy was installed is detected in layers, not from one clue alone: a package manager is asked directly by name when the folder a copy runs from doesn't say, and an AppImage is also recognised by the mount path it always runs from, not only an environment variable a launcher can drop — real installs that used to fall through to "no package, open the releases page" are now correctly matched (`src/update.rs`); when none of them can pin down exactly how Senthym got here, the plain AppImage is still offered rather than nothing
+- ✅ The Flatpak build now has the one permission (`--talk-name=org.freedesktop.Flatpak`) its self-update needs to run `flatpak install` on the host through `flatpak-spawn --host` at all — without it the call was always refused
 - ✅ In-app update tried on real Windows and Linux machines
-- ⬜ Test the macOS update step on a real install
+- ⬜ Test the macOS update step, and the hardened Linux detection above, on real installs of each kind (verified here against the real GitHub release's checksums and sizes, and a real local dpkg query, but not by actually installing Senthym as a .deb/.rpm/Flatpak/AppImage on a machine and updating it)
 - ⬜ Try the new browser detection, sign-in and first-run engine setup on a real macOS machine (Windows 10 is tested)
 
 ## Next

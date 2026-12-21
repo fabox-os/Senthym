@@ -1,6 +1,6 @@
 [package]
 name = "senthym"
-version = "1.1.7"
+version = "1.1.8"
 edition = "2021"
 license = "GPL-3.0-only"
 description = "Senthym: a desktop music player for Linux, Windows and macOS. Your Music. Your Freedom."
@@ -12,6 +12,10 @@ path = "src/main.rs"
 [dependencies]
 eframe = { version = "0.28.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
 egui = "0.28.1"
+# Arabic text: egui 0.28 does neither cursive joining nor bidi ordering on its own (see
+# src/shaping.rs), so both are done ourselves at draw time, with unicode-bidi for the
+# Unicode Bidirectional Algorithm (UAX #9).
+unicode-bidi = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ureq = { version = "2.12", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
@@ -26,10 +30,26 @@ urlencoding = "2"
 sha2 = "0.10"
 base64 = "0.22"
 sha1 = "0.10"
+md-5 = "0.10"
 rfd = { version = "0.14", default-features = false, features = ["xdg-portal", "async-std"] }
 
 [target.'cfg(windows)'.dependencies]
 zip = { version = "8", default-features = false, features = ["deflate"] }
+# SMTC (the media flyout, hardware media keys, third-party "notch" widgets): a Windows-only API,
+# so Windows only (src/smtc.rs). `raw-window-handle` matches eframe's own version, for the HWND.
+souvlaki = "0.9"
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# MPRIS2 (media keys, KDE's PlasMusic Toolbar, playerctl...): a D-Bus-only spec, so Linux only.
+# Pulls in a second, newer zbus major version alongside the one `ashpd`/`rfd` already resolve to
+# (4.x) — normal in the Rust ecosystem and not worth forcing to line up for this. Its own default
+# runtime (no tokio) needs a small local executor; `async-executor` and `futures-lite` are already
+# in the tree via zbus's own default-rt feature, just not named directly until now.
+mpris-server = "0.11"
+async-channel = "2"
+async-executor = "1"
+futures-lite = "2"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

@@ -98,6 +98,11 @@ enum RadioPurpose {
 }
 
 enum Msg {
+    /// A control a media key, KDE's PlasMusic Toolbar or another MPRIS client sent over D-Bus.
+    Mpris(crate::mpris::Command),
+    /// A control the Windows media flyout, a hardware media key or a widget like Nock sent.
+    Smtc(crate::smtc::Command),
+    SubsonicConnected(Result<(), String>),
     Home(Result<Vec<Section>, String>),
     Search(String, SearchTab, Result<Vec<Item>, String>),
     /// More results for a search from another source (SoundCloud), added when they arrive.
@@ -208,6 +213,8 @@ pub enum Action {
     UpdatePlaylist { pid: String, name: String, desc: String, cover: Option<Option<String>> },
     Search(String),
     SetAlt(Track, AltStream),
+    ConnectSubsonic { server: String, username: String, password: String },
+    DisconnectSubsonic,
     ClearAlt(Track),
     ImportFolder(String),
     ImportFiles(Vec<String>),
@@ -425,18 +432,50 @@ pub struct App {
     /// `--test-crossfade`: jump near the end of the first song to try the crossfade.
     pub test_seek_end: bool,
     pub test_wait_fade: bool,
+    /// The "Connect" form for a Subsonic/Ampache server is open in Settings.
+    pub subsonic_editing: bool,
+    pub subsonic_server: String,
+    pub subsonic_user: String,
+    pub subsonic_pass: String,
+    pub subsonic_busy: bool,
+    pub subsonic_error: Option<String>,
+    /// MPRIS2 on Linux (media keys, KDE's PlasMusic Toolbar, `playerctl`...); a no-op handle
+    /// elsewhere. `None` only if the D-Bus thread itself failed to start.
+    mpris: Option<crate::mpris::Handle>,
+    /// (playing, shuffle, repeat, current song key) last sent to MPRIS, so `update_mpris` only
+    /// sends again when one of these actually changed (position is handled separately: a cheap,
+    /// throttled refresh, never gating on it alone).
+    mpris_last: Option<(bool, bool, bool, Option<String>)>,
+    mpris_tick: Instant,
+    /// The Windows media flyout and media keys (SMTC); a no-op handle elsewhere, and `None` on
+    /// Windows too if there was no window handle yet or creating it failed.
+    smtc: Option<crate::smtc::Handle>,
+    /// (playing, current song key) last sent to SMTC, so `update_smtc` only sends again when one
+    /// of these actually changed.
+    smtc_last: Option<(bool, Option<String>)>,
+    smtc_tick: Instant,
 }
 
 impl App {
-    pub fn new(ctx: egui::Context, _screenshot_mode: bool) -> App {
+    /// `window_handle`: the app window's native handle (an HWND on Windows, as read by `main.rs`
+    /// from `eframe`'s `CreationContext`; meaningless and ignored anywhere else).
+    pub fn new(ctx: egui::Context, _screenshot_mode: bool, window_handle: Option<isize>) -> App {
         let (tx, rx) = channel();
         let store = Store::load();
         let engine = Engine::new();
         engine.set_volume(store.settings.volume);
+        let mpris = crate::mpris::start(tx.clone(), Msg::Mpris);
+        let smtc = crate::smtc::start(window_handle, tx.clone(), Msg::Smtc);
         let mut app = App {
             engine,
             images: Images::new(),
             tx,
+            mpris,
+            mpris_last: None,
+            mpris_tick: Instant::now(),
+            smtc,
+            smtc_last: None,
+            smtc_tick: Instant::now(),
             rx,
             ctx,
             route: Route::Home,
@@ -537,6 +576,12 @@ impl App {
             google_error: None,
             test_seek_end: false,
             test_wait_fade: false,
+            subsonic_editing: false,
+            subsonic_server: String::new(),
+            subsonic_user: String::new(),
+            subsonic_pass: String::new(),
+            subsonic_busy: false,
+            subsonic_error: None,
             store,
         };
         app.load_home();
@@ -548,6 +593,7 @@ impl App {
         if crate::spotify::logged_in() {
             app.spotify_sync();
         }
+        crate::subsonic::load_auth();
         if crate::providers::load_google().is_ok() {
             app.google_sync();
         }
@@ -725,7 +771,8 @@ impl App {
         self.spawn(move || Msg::Search(q.clone(), tab, ytm::search(&q, filter)));
     }
 
-    /// SoundCloud's results for a search, handed over when they arrive.
+    /// SoundCloud's (and, if connected, the person's own server's) results for a search, handed
+    /// over when they arrive.
     fn spawn_search_extras(&self, q: &str, tab: SearchTab) {
         if matches!(tab, SearchTab::Top | SearchTab::Songs) {
             let (tx, ctx, q2) = (self.tx.clone(), self.ctx.clone(), q.to_string());
@@ -734,6 +781,14 @@ impl App {
                 let _ = tx.send(Msg::SearchMore(q2, tab, items));
                 ctx.request_repaint();
             });
+            if crate::subsonic::connected() {
+                let (tx, ctx, q2) = (self.tx.clone(), self.ctx.clone(), q.to_string());
+                std::thread::spawn(move || {
+                    let items = crate::subsonic::search(&q2).unwrap_or_default();
+                    let _ = tx.send(Msg::SearchMore(q2, tab, items));
+                    ctx.request_repaint();
+                });
+            }
         }
     }
 
@@ -805,7 +860,7 @@ impl App {
         match &t.source {
             Source::YouTube(id) => Some(id.clone()),
             Source::Spotify(_) | Source::Deezer(_) => self.store.sp_matches.get(&t.key()).cloned(),
-            Source::Local(_) | Source::Url(_) => None,
+            Source::Local(_) | Source::Url(_) | Source::Subsonic(_) => None,
         }
     }
 
@@ -897,6 +952,19 @@ impl App {
 
     fn handle(&mut self, m: Msg) {
         match m {
+            Msg::Mpris(cmd) => self.handle_mpris(cmd),
+            Msg::Smtc(cmd) => self.handle_smtc(cmd),
+            Msg::SubsonicConnected(r) => {
+                self.subsonic_busy = false;
+                match r {
+                    Ok(()) => {
+                        self.subsonic_editing = false;
+                        self.subsonic_pass.clear();
+                        self.toast("Connected to your server");
+                    }
+                    Err(e) => self.subsonic_error = Some(e),
+                }
+            }
             Msg::Home(r) => {
                 self.home = match r {
                     Ok(s) => Loadable::Ready(s),
@@ -1513,6 +1581,7 @@ impl App {
             Source::Local(_) => None,
             Source::YouTube(id) => Some(format!("yt:{id}")),
             Source::Url(u) => Some(format!("url:{u}")),
+            Source::Subsonic(_) => Some(t.key()),
             Source::Spotify(_) | Source::Deezer(_) => Some(match self.store.sp_matches.get(&t.key()) {
                 Some(v) => format!("yt:{v}"),
                 None => t.key(),
@@ -2114,6 +2183,9 @@ impl App {
                 }
                 return Msg::Resolved(key, purpose, r);
             }
+            if let Source::Subsonic(id) = &track.source {
+                return Msg::Resolved(key, purpose, crate::subsonic::fetch(id));
+            }
             // A Spotify or Deezer song (SongPlayer.resolveYtPlaybackUnbounded): try up to 3
             // accepted song matches, then up to 3 video matches when video fallback is on. The
             // song always starts at once; with the video on, its match is cross-checked for a
@@ -2364,6 +2436,134 @@ impl App {
         let i = if self.index == 0 { self.queue.len() - 1 } else { self.index - 1 };
         let i = self.skip_blocked(i, false);
         self.play_index(i);
+    }
+
+    /// A control a media key, KDE's PlasMusic Toolbar or another MPRIS client sent: applied the
+    /// same way the matching click in the UI would be.
+    fn handle_mpris(&mut self, cmd: crate::mpris::Command) {
+        use crate::mpris::Command;
+        match cmd {
+            Command::PlayPause => self.toggle_play(),
+            Command::Play => {
+                if !self.status.playing {
+                    self.toggle_play();
+                }
+            }
+            Command::Pause => {
+                if self.status.playing {
+                    self.toggle_play();
+                }
+            }
+            Command::Stop => {
+                self.engine.set_playing(false);
+                self.engine.seek(0);
+            }
+            Command::Next => self.next(),
+            Command::Previous => self.prev(),
+            Command::SeekBy(ms) => {
+                let pos = (self.status.position_ms as i64 + ms).clamp(0, self.status.duration_ms as i64) as u64;
+                self.engine.seek(pos);
+            }
+            Command::SetPosition { track_key, position_ms } => {
+                let current = self.current.as_ref().map(|t| crate::mpris::sanitize_key(&t.key()));
+                if current.as_deref() == Some(track_key.as_str()) {
+                    self.engine.seek(position_ms);
+                }
+            }
+            Command::SetVolume(v) => {
+                self.store.settings.volume = v.clamp(0.0, 1.0);
+                self.engine.set_volume(v);
+            }
+            Command::SetShuffle(on) => {
+                if on != self.shuffle {
+                    self.toggle_shuffle();
+                }
+            }
+            Command::SetRepeatOne(on) => self.repeat = on,
+            Command::Raise => self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
+        }
+    }
+
+    /// What MPRIS clients should see right now: sent whenever playback, shuffle, repeat or the
+    /// song itself actually changed, and otherwise at most twice a second — just often enough
+    /// that a client polling `Position` (what MPRIS clients normally do; see `src/mpris.rs`) never
+    /// sees it far behind, without sending on every single frame.
+    fn update_mpris(&mut self) {
+        let Some(mpris) = self.mpris.as_ref() else { return };
+        let track = self.current.as_ref().map(|t| crate::mpris::TrackInfo {
+            key: crate::mpris::sanitize_key(&t.key()),
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            art_url: t.thumb.clone(),
+            duration_ms: t.duration_ms,
+        });
+        let now = (self.status.playing, self.shuffle, self.repeat, track.as_ref().map(|t| t.key.clone()));
+        let changed = self.mpris_last.as_ref() != Some(&now);
+        if !changed && self.mpris_tick.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        self.mpris_last = Some(now);
+        self.mpris_tick = Instant::now();
+        mpris.update(crate::mpris::Update {
+            playing: self.status.playing,
+            position_ms: self.status.position_ms,
+            shuffle: self.shuffle,
+            repeat_one: self.repeat,
+            volume: self.store.settings.volume,
+            track,
+        });
+    }
+
+    /// A control the Windows media flyout, a hardware media key or a widget like Nock sent.
+    fn handle_smtc(&mut self, cmd: crate::smtc::Command) {
+        use crate::smtc::Command;
+        match cmd {
+            Command::Play => {
+                if !self.status.playing {
+                    self.toggle_play();
+                }
+            }
+            Command::Pause => {
+                if self.status.playing {
+                    self.toggle_play();
+                }
+            }
+            Command::Toggle => self.toggle_play(),
+            Command::Stop => {
+                self.engine.set_playing(false);
+                self.engine.seek(0);
+            }
+            Command::Next => self.next(),
+            Command::Previous => self.prev(),
+            Command::SeekBy(ms) => {
+                let pos = (self.status.position_ms as i64 + ms).clamp(0, self.status.duration_ms as i64) as u64;
+                self.engine.seek(pos);
+            }
+            Command::SetPosition(ms) => self.engine.seek(ms),
+        }
+    }
+
+    /// What the Windows media flyout and media keys should see right now: the same change-only
+    /// sending as `update_mpris`, just without a position-refresh throttle — SMTC has no separate
+    /// "just the position" update of its own (see `src/smtc.rs`), so there is nothing cheap to
+    /// send on its own between real changes.
+    fn update_smtc(&mut self) {
+        let Some(smtc) = self.smtc.as_mut() else { return };
+        let track = self.current.as_ref().map(|t| crate::smtc::TrackInfo {
+            title: t.title.clone(),
+            artist: t.artist.clone(),
+            album: t.album.clone(),
+            art_url: t.thumb.clone(),
+            duration_ms: t.duration_ms,
+        });
+        let now = (self.status.playing, track.as_ref().map(|t| format!("{}|{}", t.title, t.artist)));
+        if self.smtc_last.as_ref() == Some(&now) && self.smtc_tick.elapsed() < Duration::from_millis(500) {
+            return;
+        }
+        self.smtc_last = Some(now);
+        self.smtc_tick = Instant::now();
+        smtc.update(crate::smtc::Update { playing: self.status.playing, position_ms: self.status.position_ms, track });
     }
 
     /// The song being left was barely heard: tell the taste, so skipping a style steers away
@@ -2920,6 +3120,15 @@ impl App {
                 self.store.save();
                 self.toast("Alternative stream cleared");
             }
+            Action::ConnectSubsonic { server, username, password } => {
+                self.subsonic_busy = true;
+                self.subsonic_error = None;
+                self.spawn(move || Msg::SubsonicConnected(crate::subsonic::connect(&server, &username, &password)));
+            }
+            Action::DisconnectSubsonic => {
+                crate::subsonic::disconnect();
+                self.toast("Disconnected from the server");
+            }
             Action::ImportFolder(path) => {
                 let p = PathBuf::from(&path);
                 if !p.is_dir() {
@@ -3169,6 +3378,8 @@ impl App {
         self.apply_actions();
         self.update_suggestions();
         self.tick_player();
+        self.update_mpris();
+        self.update_smtc();
         self.toasts.retain(|t| t.1.elapsed() < Duration::from_millis(3200));
         if self.route == Route::Settings && self.cache_bytes == 0 {
             self.cache_bytes = helper::cache_size().max(1);

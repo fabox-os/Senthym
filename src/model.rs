@@ -15,6 +15,9 @@ pub enum Source {
     Deezer(String),
     /// A link yt-dlp can play directly (SoundCloud and other sites it understands).
     Url(String),
+    /// A song on the person's own Subsonic/Ampache-compatible server (Navidrome, Airsonic,
+    /// Nextcloud Music...), by its id on that server.
+    Subsonic(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -43,6 +46,7 @@ impl Track {
             Source::Spotify(id) => format!("sp:{id}"),
             Source::Deezer(id) => format!("dz:{id}"),
             Source::Url(u) => format!("url:{u}"),
+            Source::Subsonic(id) => format!("sub:{id}"),
         }
     }
     /// Plays from the internet (YouTube Music, directly or through a Spotify match).
@@ -62,6 +66,7 @@ impl Track {
             Source::Spotify(id) => format!("https://open.spotify.com/track/{id}"),
             Source::Deezer(id) => format!("https://www.deezer.com/track/{id}"),
             Source::Url(u) => u.clone(),
+            Source::Subsonic(id) => crate::subsonic::stream_url(id).unwrap_or_default(),
         }
     }
     /// Large cover art (YouTube thumbnails accept a size suffix).

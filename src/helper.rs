@@ -111,7 +111,7 @@ pub fn ensure() -> Result<PathBuf, String> {
     }
 }
 
-fn audio_cache() -> PathBuf {
+pub fn audio_cache() -> PathBuf {
     let d = cache_dir().join("audio");
     let _ = std::fs::create_dir_all(&d);
     d
@@ -120,7 +120,7 @@ fn audio_cache() -> PathBuf {
 /// A song already in the cache, if any.
 pub fn cached(video_id: &str) -> Option<PathBuf> {
     let dir = audio_cache();
-    for ext in ["m4a", "webm", "opus", "mp4", "mp3"] {
+    for ext in ["m4a", "webm", "opus", "mp4", "mp3", "flac", "ogg"] {
         let p = dir.join(format!("{video_id}.{ext}"));
         if p.exists() && std::fs::metadata(&p).map(|m| m.len() > 10_000).unwrap_or(false) {
             return Some(p);

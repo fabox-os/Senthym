@@ -27,6 +27,32 @@ pub enum Kind {
     Other,
 }
 
+/// The running AppImage's own file, if this is one — checked two ways, because either alone has
+/// a real gap. `APPIMAGE` is set by the AppImage runtime itself and names the file exactly, but
+/// some app launchers (a desktop menu entry run through systemd or a similar activation path, not
+/// a direct double-click) start the program with a trimmed environment that drops it. Failing
+/// that, every AppImage still runs its payload from a FUSE mount at `/tmp/.mount_<name><random>`
+/// (type 2, what this project builds), which survives a stripped environment since it is a fact
+/// about the filesystem path the program is running from, not a variable someone can lose — it
+/// just can't say where the original `.AppImage` file itself is, so detection still works (the
+/// right package gets offered) but `install()` can't replace it in place and falls back to asking
+/// the person to run the new one themselves.
+fn appimage_path() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE").map(PathBuf::from)
+}
+
+fn running_from_appimage_mount() -> bool {
+    std::env::current_exe().ok().map(|p| p.to_string_lossy().contains("/.mount_")).unwrap_or(false)
+}
+
+/// Whether a package manager itself reports this program installed, by name — tried when the
+/// path this copy runs from doesn't say so (some distributions place packaged binaries somewhere
+/// other than `/usr/bin`, and a few merge `/usr/bin` into a path that does not literally start
+/// with it), since the package manager's own record is the authoritative source either way.
+fn package_installed(manager: &str, args: &[&str]) -> bool {
+    crate::sys::cmd(manager).args(args).stdin(std::process::Stdio::null()).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
 impl Kind {
     /// How this copy of Senthym was installed.
     pub fn detect() -> Kind {
@@ -39,19 +65,25 @@ impl Kind {
         if std::env::var_os("FLATPAK_ID").is_some() || std::path::Path::new("/.flatpak-info").exists() {
             return Kind::Flatpak;
         }
-        if std::env::var_os("APPIMAGE").is_some() {
+        if appimage_path().is_some() || running_from_appimage_mount() {
             return Kind::AppImage;
         }
         let exe = std::env::current_exe().ok();
-        if exe.as_deref().map(|p| p.starts_with("/usr/bin")).unwrap_or(false) {
-            let has = |tool: &str| crate::sys::cmd(tool).arg("--version").output().is_ok();
-            // A package manager owns /usr/bin: whichever one is on this system.
-            if std::path::Path::new("/usr/bin/dpkg").exists() {
-                return Kind::Deb;
-            }
-            if has("rpm") {
-                return Kind::Rpm;
-            }
+        let in_usr_bin = exe.as_deref().map(|p| p.starts_with("/usr/bin")).unwrap_or(false);
+        let has = |tool: &str| crate::sys::cmd(tool).arg("--version").output().is_ok();
+        if in_usr_bin && std::path::Path::new("/usr/bin/dpkg").exists() {
+            return Kind::Deb;
+        }
+        if in_usr_bin && has("rpm") {
+            return Kind::Rpm;
+        }
+        // Not (recognizably) in /usr/bin: ask the package manager directly, which knows this
+        // program by name regardless of where it actually placed the file.
+        if package_installed("dpkg", &["-s", "senthym"]) {
+            return Kind::Deb;
+        }
+        if package_installed("rpm", &["-q", "senthym"]) {
+            return Kind::Rpm;
         }
         Kind::Other
     }
@@ -66,7 +98,9 @@ impl Kind {
             Kind::Rpm => Some(if arm { "Senthym-linux-aarch64.rpm" } else { "Senthym-linux-x86_64.rpm" }),
             Kind::Windows => Some("Senthym-windows.exe"),
             Kind::MacOs => Some("Senthym-macos-universal.dmg"),
-            Kind::Other => None,
+            // However this copy got here, the AppImage runs anywhere with nothing to install, so
+            // it is still offered — a concrete package to download, never just a web page.
+            Kind::Other => cfg!(target_os = "linux").then(|| if arm { "Senthym-linux-aarch64.AppImage" } else { "Senthym-linux-x86_64.AppImage" }),
         }
     }
 
@@ -263,7 +297,11 @@ pub fn install(kind: &Kind, file: &std::path::Path) -> Result<Outcome, String> {
     };
     Ok(match kind {
         Kind::AppImage => {
-            let Some(current) = std::env::var_os("APPIMAGE").map(PathBuf::from) else { return Ok(opened("Downloaded. Run the new AppImage to update.")) };
+            // Only the real `APPIMAGE` path can be replaced in place; detection also accepts
+            // running from the mount alone (see `running_from_appimage_mount`), which correctly
+            // offers the package but never gives a path to overwrite — the honest fallback is
+            // the same one already used when nothing more specific is known at all.
+            let Some(current) = appimage_path() else { return Ok(opened("Downloaded. Run the new AppImage to update.")) };
             let staged = current.with_extension("update");
             std::fs::copy(file, &staged).map_err(|e| format!("Couldn't replace the AppImage ({e})"))?;
             #[cfg(unix)]
@@ -333,7 +371,9 @@ pub fn install(kind: &Kind, file: &std::path::Path) -> Result<Outcome, String> {
                 opened("Downloaded. Finish the install in the window that opened, then open Senthym again.")
             }
         }
-        Kind::Other => opened("Downloaded."),
+        // However this copy got here, the AppImage downloaded above needs nothing installed:
+        // just run it (it is already marked executable).
+        Kind::Other => opened("Downloaded. Run the new AppImage to update."),
     })
 }
 
@@ -351,5 +391,29 @@ mod tests {
         assert!(!is_newer("1.0.0", "1.0"));
         assert!(!is_newer("0.9", "1.0.0"));
         assert!(!is_newer("nightly", "1.0.0"));
+    }
+
+    #[test]
+    fn asset_name_always_offers_something_on_linux() {
+        // Whatever this copy turns out to be, a Linux build always has at least the AppImage to
+        // fall back to — the gap that used to send a person to a plain web page instead
+        // (issue: "checking for updates it opens the releases page").
+        if cfg!(target_os = "linux") {
+            for k in [Kind::Flatpak, Kind::AppImage, Kind::Deb, Kind::Rpm, Kind::Other] {
+                assert!(k.asset_name().is_some(), "{k:?} should still offer a package on Linux");
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn package_installed_checks_the_real_package_manager() {
+        // Not mocked: asks this machine's actual dpkg about a package that is certainly
+        // installed (bash) and one that certainly is not, so the mechanism itself is proven,
+        // not just its call shape.
+        if std::path::Path::new("/usr/bin/dpkg").exists() {
+            assert!(package_installed("dpkg", &["-s", "bash"]));
+            assert!(!package_installed("dpkg", &["-s", "senthym-definitely-not-a-real-package"]));
+        }
     }
 }

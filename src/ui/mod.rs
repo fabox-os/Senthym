@@ -509,7 +509,7 @@ fn now_panel(ctx: &egui::Context, app: &mut App) {
                                 app.actions.push(Action::Navigate(Route::Artist(page.id.clone())));
                             }
                             if !page.description.is_empty() {
-                                let mut job = egui::text::LayoutJob::simple(page.description.clone(), reg(13.5), SUB, w - 40.0);
+                                let mut job = egui::text::LayoutJob::simple(crate::shaping::for_display(&page.description).into_owned(), reg(13.5), SUB, w - 40.0);
                                 job.wrap.max_rows = 3;
                                 job.wrap.overflow_character = Some('…');
                                 let galley = ui.fonts(|f| f.layout_job(job));

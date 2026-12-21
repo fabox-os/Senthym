@@ -6,10 +6,10 @@ fn main() {
         res.set_icon("assets/icon.ico");
         res.set("ProductName", "Senthym");
         res.set("FileDescription", "Senthym");
-        res.set("FileVersion", "1.1.7");
-        res.set("ProductVersion", "1.1.7");
-        res.set_version_info(winresource::VersionInfo::FILEVERSION, 0x0001_0001_0007_0000);
-        res.set_version_info(winresource::VersionInfo::PRODUCTVERSION, 0x0001_0001_0007_0000);
+        res.set("FileVersion", "1.1.8");
+        res.set("ProductVersion", "1.1.8");
+        res.set_version_info(winresource::VersionInfo::FILEVERSION, 0x0001_0001_0008_0000);
+        res.set_version_info(winresource::VersionInfo::PRODUCTVERSION, 0x0001_0001_0008_0000);
         if let Err(e) = res.compile() {
             println!("cargo:warning=could not embed the icon: {e}");
         }

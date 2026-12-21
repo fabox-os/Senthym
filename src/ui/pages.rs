@@ -338,8 +338,8 @@ pub fn lyrics_page(ui: &mut Ui, app: &mut App) {
     };
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new(&t.title).font(bold(28.0)).color(TEXT));
-            ui.label(RichText::new(&t.artist).size(15.0).color(SUB));
+            ui.label(RichText::new(crate::shaping::for_display(&t.title).into_owned()).font(bold(28.0)).color(TEXT));
+            ui.label(RichText::new(crate::shaping::for_display(&t.artist).into_owned()).size(15.0).color(SUB));
         });
         ui.add_space(30.0);
         let on = app.show_translation;
@@ -394,9 +394,9 @@ pub fn lyrics_body(ui: &mut Ui, app: &mut App, t: &Track, size: f32, follow: boo
             _ if !l.synced => TEXT,
             _ => Color32::from_rgb(0x6E, 0x6E, 0x6E),
         };
-        let r = ui.add(egui::Label::new(RichText::new(text).font(bold(size)).color(col)).sense(Sense::click()));
+        let r = ui.add(egui::Label::new(RichText::new(crate::shaping::for_display(&text).into_owned()).font(bold(size)).color(col)).sense(Sense::click()));
         if let Some(tr) = translations.as_ref().and_then(|v| v.get(i)).filter(|s| !s.is_empty() && **s != line.text) {
-            ui.label(RichText::new(tr).size(size * 0.55).color(Color32::from_white_alpha(170)));
+            ui.label(RichText::new(crate::shaping::for_display(tr).into_owned()).size(size * 0.55).color(Color32::from_white_alpha(170)));
         }
         if l.synced {
             let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -450,8 +450,8 @@ pub fn now_playing(ui: &mut Ui, app: &mut App) {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(side - 50.0);
-                    ui.add(egui::Label::new(RichText::new(&t.title).font(bold(24.0)).color(TEXT)).truncate());
-                    let ar = ui.add(egui::Label::new(RichText::new(&t.artist).size(16.0).color(SUB)).sense(Sense::click()).truncate());
+                    ui.add(egui::Label::new(RichText::new(crate::shaping::for_display(&t.title).into_owned()).font(bold(24.0)).color(TEXT)).truncate());
+                    let ar = ui.add(egui::Label::new(RichText::new(crate::shaping::for_display(&t.artist).into_owned()).size(16.0).color(SUB)).sense(Sense::click()).truncate());
                     if ar.clicked() {
                         app.actions.push(Action::GoArtist(t.clone()));
                     }
@@ -467,6 +467,7 @@ pub fn now_playing(ui: &mut Ui, app: &mut App) {
                 (_, Some(AltStream::YouTube(_))) => "Alternative stream • YouTube".to_string(),
                 (Source::Local(p), _) => format!("Local file • {}", std::path::Path::new(p).extension().and_then(|e| e.to_str()).unwrap_or("").to_uppercase()),
                 (Source::Url(u), _) => format!("Link • {}", u.split('/').nth(2).unwrap_or("web")),
+                (Source::Subsonic(_), _) => "Your server".to_string(),
                 (Source::Deezer(_), _) => {
                     if app.store.download_for(&t).is_some() {
                         "Downloaded".to_string()
@@ -533,6 +534,56 @@ pub fn now_playing(ui: &mut Ui, app: &mut App) {
 }
 
 // ---------------------------------------------------------------- settings
+
+/// "Your server (optional)": connect a Subsonic/Ampache-compatible server (Navidrome, Airsonic,
+/// Nextcloud Music...). Its songs then show in search alongside YouTube Music's and SoundCloud's.
+fn subsonic_section(ui: &mut Ui, app: &mut App) {
+    let connected = crate::subsonic::connected();
+    let status = if connected {
+        let a = crate::subsonic::current().unwrap_or_default();
+        format!("Connected to {} as {}. Its songs show in search.", a.server, a.username)
+    } else {
+        "Optional. Your own Subsonic or Ampache-compatible server (Navidrome, Airsonic, Nextcloud Music...).".to_string()
+    };
+    settings_row(ui, "Your server (optional)", &status, |ui| {
+        if connected {
+            if ui.button("Disconnect").clicked() {
+                app.actions.push(Action::DisconnectSubsonic);
+            }
+        } else if ui.button(if app.subsonic_editing { "Cancel" } else { "Set up" }).clicked() {
+            app.subsonic_editing = !app.subsonic_editing;
+            app.subsonic_error = None;
+        }
+    });
+    if !connected && app.subsonic_editing {
+        egui::Frame::none().fill(CARD).rounding(8.0).inner_margin(egui::Margin::same(14.0)).show(ui, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new("Server address").size(12.5).color(SUB));
+            ui.add(egui::TextEdit::singleline(&mut app.subsonic_server).hint_text("https://music.example.com").desired_width(f32::INFINITY));
+            ui.add_space(6.0);
+            ui.label(RichText::new("Username").size(12.5).color(SUB));
+            ui.add(egui::TextEdit::singleline(&mut app.subsonic_user).desired_width(f32::INFINITY));
+            ui.add_space(6.0);
+            ui.label(RichText::new("Password").size(12.5).color(SUB));
+            ui.add(egui::TextEdit::singleline(&mut app.subsonic_pass).password(true).desired_width(f32::INFINITY));
+            ui.add_space(10.0);
+            if let Some(e) = &app.subsonic_error {
+                ui.label(RichText::new(e).size(12.0).color(Color32::from_rgb(0xE5, 0x73, 0x73)));
+                ui.add_space(6.0);
+            }
+            let ready = !app.subsonic_server.trim().is_empty() && !app.subsonic_user.trim().is_empty();
+            let label = if app.subsonic_busy { "Connecting…" } else { "Connect" };
+            if ui.add_enabled(ready && !app.subsonic_busy, egui::Button::new(RichText::new(label).color(Color32::BLACK)).fill(ACCENT)).clicked() {
+                app.actions.push(Action::ConnectSubsonic {
+                    server: app.subsonic_server.clone(),
+                    username: app.subsonic_user.clone(),
+                    password: app.subsonic_pass.clone(),
+                });
+            }
+        });
+        ui.add_space(10.0);
+    }
+}
 
 fn settings_row(ui: &mut Ui, title: &str, sub: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
@@ -708,6 +759,7 @@ pub fn settings(ui: &mut Ui, app: &mut App) {
             app.actions.push(Action::Navigate(Route::SpotifyLogin));
         }
     });
+    subsonic_section(ui, app);
     let mut hide = app.store.welcome_dismissed;
     settings_row(ui, "Use without an account", "Hides the sign-in window and the Connect entries in the sidebar. You can still sign in from here at any time.", |ui| {
         if ui.checkbox(&mut hide, "").changed() {

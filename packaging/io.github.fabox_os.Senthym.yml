@@ -13,6 +13,10 @@ finish-args:
   - --device=dri
   - --filesystem=xdg-music
   - --talk-name=org.freedesktop.portal.Desktop
+  # Lets a self-update run `flatpak update/install` on the host through `flatpak-spawn --host`
+  # (src/update.rs); without this the call is refused and the update falls back to opening the
+  # downloaded package for the person to install by hand.
+  - --talk-name=org.freedesktop.Flatpak
 modules:
   - name: senthym
     buildsystem: simple
